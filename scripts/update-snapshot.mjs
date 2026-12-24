@@ -25,7 +25,7 @@ const INDEX_URL = new URL('../index.html', import.meta.url);
 const TZ = 'America/New_York';
 
 // ---- Broadcast resolution — kept in lockstep with resolveYankeesTV() in index.html ----
-const NATIONAL_NAME_HINTS = ['ESPN','FOX','FS1','TBS','PEACOCK','APPLE','NETFLIX','ROKU','TNT','MAX','MLB NETWORK'];
+const NATIONAL_NAME_HINTS = ['ESPN','FOX','FS1','TBS','PEACOCK','APPLE','NETFLIX','TNT','MLB NETWORK'];
 const OPP_RSN = ['NESN','SNY','MASN','BALLY','FANDUEL','ROOT','MARQUEE','SPACE CITY','MARINERS','SPORTSNET','SPECTRUM SPORTSNET','NBCS','NBC SPORTS','MSG','CHSN','CHICAGO SPORTS','RANGERS SPORTS','.TV'];
 
 const isTvEntry = (b) => {
@@ -47,8 +47,13 @@ const isNational = (b) => {
 };
 const isExclusiveNational = (b) => {
   const u = (b.name || '').toUpperCase();
-  if (u.includes('MLB NETWORK') || u === 'MLBN') return false;
+  if (u.includes('MLB NETWORK') || u.startsWith('MLBN')) return false;
   return isNational(b);
+};
+// The Yankees' own in-market feed: YES, or a YES-produced Prime Video game.
+const isLocalFeed = (b) => {
+  const u = (b.name || '').toUpperCase();
+  return u.includes('YES') || (u.includes('PRIME') && !isNational(b));
 };
 // Postponed/suspended/cancelled games come back as abstractGameState "Final" with
 // no scores — never treat them as a real final.
@@ -68,10 +73,13 @@ function resolveYankeesTV(broadcasts, yankeesAreHome) {
     return true;
   });
   const dedupe = (arr) => { const seen = new Set(), out = []; for (const b of arr) { const k = (b.name || '').toUpperCase(); if (!seen.has(k)) { seen.add(k); out.push(b); } } return out; };
+  // MLB only lists YES (or Prime) when that feed really has the game, so a local
+  // feed always wins: TBS and FS1 often share a game with YES, and it's the
+  // national feed that gets blacked out in New York, not YES.
+  const local = relevant.find((b) => (b.name || '').toUpperCase().includes('YES')) || relevant.find(isLocalFeed);
+  if (local) { const others = dedupe(relevant.filter((b) => b !== local)); return { primary: local, secondary: others.slice(0, 2), national: false, unknown: false, all: dedupe([local, ...others]) }; }
   const exclusives = dedupe(relevant.filter(isExclusiveNational));
-  const yes = relevant.find((b) => (b.name || '').toUpperCase().includes('YES'));
   if (exclusives.length) return { primary: exclusives[0], secondary: exclusives.slice(1, 3), national: true, unknown: false, all: exclusives };
-  if (yes) { const others = dedupe(relevant.filter((b) => b !== yes)); return { primary: yes, secondary: others.slice(0, 2), national: false, unknown: false, all: dedupe([yes, ...others]) }; }
   const rel = dedupe(relevant);
   if (rel.length) return { primary: rel[0], secondary: rel.slice(1, 3), national: isNational(rel[0]), unknown: false, all: rel };
   return { primary: null, secondary: [], national: false, unknown: true, all: [] };
@@ -107,38 +115,54 @@ function pickGame(games, nowMs) {
   return finals.length ? finals[finals.length - 1] : sorted.find((g) => !isPostponedLike(g)) || null;
 }
 
-function buildSnapshot(game, nowMs) {
+// Used when there's no game to describe, so a finished game's schema never lingers.
+const SITE_SCHEMA = {
+  '@context': 'https://schema.org',
+  '@type': 'WebSite',
+  name: 'WhatChannelAreTheYankeesOn.com',
+  url: 'https://whatchannelaretheyankeeson.com',
+};
+
+function buildSnapshot(game, nowMs, opener) {
   if (!game) {
-    const html = `<p style="font-family:'Oswald',sans-serif;font-size:1rem;line-height:1.5;color:var(--cream);margin:0;">No Yankees game is scheduled right now. See the <a href="https://www.mlb.com/yankees/schedule" style="color:var(--gold-bright);">full Yankees schedule</a>.</p>`;
-    return { html, schema: null };
+    const html = `<p style="font-family:'Oswald',sans-serif;font-size:1rem;line-height:1.5;color:var(--cream);margin:0;">The next Yankees game isn't on the schedule yet. See the <a href="https://www.mlb.com/yankees/schedule" style="color:var(--gold-bright);">full Yankees schedule</a>.</p>`;
+    return { html, schema: SITE_SCHEMA };
   }
   const home = game.teams.home.team;
   const away = game.teams.away.team;
   const yankHome = home.id === YANKEES_ID;
   const opp = yankHome ? away : home;
   const r = resolveYankeesTV(game.broadcasts, yankHome);
-  const state = (game.status?.abstractGameState || '').toLowerCase();
-  const isLive = state === 'live' || (game.status?.detailedState || '').toLowerCase().includes('in progress');
   const isFinal = isRealFinal(game);
   const dhNote = (game.doubleHeader && game.doubleHeader !== 'N') ? ` (doubleheader — Game ${game.gameNumber || ''})`.replace(' )', ')') : '';
   const todayStr = etParts(new Date(nowMs));
   const gameStr = etParts(new Date(game.gameDate));
   const isToday = todayStr === gameStr;
+  // MLB uses a 3:33 AM placeholder until a start time is set
+  const pitch = game.status?.startTimeTBD ? 'start time TBD' : `first pitch ${fmtTime(game.gameDate)} ET`;
+  const farOff = new Date(game.gameDate).getTime() - nowMs > 14 * 864e5;
 
   const primaryName = r.primary ? netName(r.primary.name) : 'YES Network';
   const channelHtml = r.unknown
-    ? `<strong style="color:var(--gold-bright);">YES Network</strong> <span style="color:var(--cream-dim);font-size:0.85rem;">(likely — confirm on the YES / Gotham Sports app)</span>`
+    ? `<strong style="color:var(--gold-bright);">YES Network</strong> <span style="color:var(--cream-dim);font-size:0.85rem;">(likely — confirm at yesnetwork.com)</span>`
     : `<strong style="color:var(--gold-bright);">${esc(primaryName)}</strong>${r.national ? ` <span style="color:var(--cream-dim);font-size:0.85rem;">(national broadcast — blacked out on YES)</span>` : ''}`;
   const vs = yankHome ? `vs. the ${esc(opp.name)}` : `at the ${esc(opp.name)}`;
 
   let lead;
-  if (isLive) lead = `The Yankees are playing ${vs} right now`;
-  else if (isFinal) lead = `The Yankees' last game ${vs} (${fmtDay(game.gameDate)}) has finished`;
-  else if (isToday) lead = `Today the Yankees play ${vs}, first pitch ${fmtTime(game.gameDate)} ET`;
-  else lead = `The next Yankees game is ${fmtDay(game.gameDate)} ${vs}, first pitch ${fmtTime(game.gameDate)} ET`;
+  if (isFinal) lead = `The Yankees' last game ${vs} (${fmtDay(game.gameDate)}) has finished`;
+  else if (isToday) lead = `Today the Yankees play ${vs}, ${pitch}`;
+  else lead = `The next Yankees game is ${game.gameType === 'S' ? 'a spring training game on ' : ''}${fmtDay(game.gameDate)} ${vs}, ${pitch}`;
 
   const watchVerb = isFinal ? 'It aired on' : 'Watch on';
-  const html = `<p style="font-family:'Oswald',sans-serif;font-size:1.02rem;line-height:1.55;color:var(--cream);margin:0;">${lead}${dhNote}. ${watchVerb} ${channelHtml}. <span style="color:var(--cream-dim);font-size:0.82rem;">Live scoreboard, lineups, and full schedule below.</span></p>`;
+  const where = r.unknown && farOff
+    ? `The channel hasn't been announced yet, but most games air on <strong style="color:var(--gold-bright);">YES Network</strong>.`
+    : `${watchVerb} ${channelHtml}.`;
+  let openerHtml = '';
+  if (opener && opener.gamePk !== game.gamePk) {
+    const oHome = opener.teams.home.team.id === YANKEES_ID;
+    openerHtml = ` Opening Day is ${fmtDay(opener.gameDate)} ${oHome ? `vs. the ${esc(opener.teams.away.team.name)}` : `at the ${esc(opener.teams.home.team.name)}`}.`;
+  }
+  const html = `<p style="font-family:'Oswald',sans-serif;font-size:1.02rem;line-height:1.55;color:var(--cream);margin:0;">${lead}${dhNote}. ${where}${openerHtml} <span style="color:var(--cream-dim);font-size:0.82rem;">Live scoreboard, lineups, and full schedule below.</span></p>`;
 
   const venue = game.venue?.name || (yankHome ? 'Yankee Stadium' : `${esc(home.name)} ballpark`);
   const schema = {
@@ -183,8 +207,22 @@ async function main() {
     return; // exit 0 — never break a deploy over a flaky API call
   }
 
-  const game = pickGame(games, nowMs);
-  const { html, schema } = buildSnapshot(game, nowMs);
+  let game = pickGame(games, nowMs);
+  let opener = null;
+  if (!game) {
+    // Offseason: look ahead to spring training and Opening Day.
+    try {
+      const url = `https://statsapi.mlb.com/api/v1/schedule?teamId=${YANKEES_ID}&sportId=1&gameType=S,R&startDate=${start}&endDate=${etParts(new Date(nowMs + 200 * 864e5))}&hydrate=broadcasts`;
+      const ahead = [];
+      for (const d of (await getJSON(url)).dates || []) for (const g of d.games || []) ahead.push(g);
+      game = pickGame(ahead, nowMs);
+      if (game?.gameType === 'S') opener = ahead.find((g) => g.gameType === 'R') || null;
+    } catch (err) {
+      console.error('[snapshot] look-ahead fetch failed, leaving index.html unchanged:', err.message);
+      return;
+    }
+  }
+  const { html, schema } = buildSnapshot(game, nowMs, opener);
 
   let src = await readFile(INDEX_URL, 'utf8');
   const before = src;
@@ -193,11 +231,15 @@ async function main() {
   const snapInner = `\n  <div class="quick-answer" id="quick-answer" style="max-width:900px;margin:8px auto 0;padding:12px 16px;min-height:52px;background:rgba(196,164,74,0.07);border:1px solid var(--cell-border);border-radius:6px;text-align:center;position:relative;z-index:1;">\n    ${html}\n  </div>\n  `;
   src = replaceBetween(src, '<!-- SNAPSHOT:START — auto-generated daily by scripts/update-snapshot.mjs; do not hand-edit -->', '<!-- SNAPSHOT:END -->', snapInner);
 
-  // 2) JSON-LD SportsEvent (only when we have a concrete game)
-  if (schema) {
-    const jsonBlock = `\n${JSON.stringify(schema, null, 2)}\n`;
-    src = replaceBetween(src, '<script type="application/ld+json" id="next-game-schema">', '</script>', jsonBlock);
-  }
+  // 2) JSON-LD: the game, or the plain WebSite entry when there isn't one
+  const jsonBlock = `\n${JSON.stringify(schema, null, 2)}\n`;
+  src = replaceBetween(src, '<script type="application/ld+json" id="next-game-schema">', '</script>', jsonBlock);
+
+  // Only stamp and commit when the answer really changed. Weekly at the latest,
+  // though: GitHub switches off scheduled workflows after 60 quiet days.
+  const lastStamp = Date.parse((src.match(/<span id="last-updated">([^<]*?) ET<\/span>/) || [])[1] || '');
+  const stale = !(nowMs - lastStamp < 7 * 864e5);
+  if (src === before && !stale) { console.log('[snapshot] no change'); return; }
 
   // 3) footer timestamp
   const stamp = new Intl.DateTimeFormat('en-US', { timeZone: TZ, month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }).format(now) + ' ET';
@@ -212,7 +254,6 @@ async function main() {
     if (sm2 !== sm) { await writeFile(SITEMAP_URL, sm2, 'utf8'); console.log(`[snapshot] sitemap lastmod -> ${today}`); }
   } catch (e) { /* sitemap optional */ }
 
-  if (src === before) { console.log('[snapshot] no change'); return; }
   await writeFile(INDEX_URL, src, 'utf8');
   console.log(`[snapshot] updated — ${game ? `${game.teams.away.team.name} @ ${game.teams.home.team.name}` : 'no game'} · ${stamp}`);
 }

@@ -35,7 +35,7 @@ const REPO = process.env.GITHUB_REPOSITORY || 'Wabbilly/whatchannelaretheyankees
 const TOKEN = process.env.GITHUB_TOKEN || '';
 
 // ---- classifier, mirrored from resolveYankeesTV() ----
-const NATIONAL_NAME_HINTS = ['ESPN','FOX','FS1','TBS','PEACOCK','APPLE','NETFLIX','ROKU','TNT','MAX','MLB NETWORK'];
+const NATIONAL_NAME_HINTS = ['ESPN','FOX','FS1','TBS','PEACOCK','APPLE','NETFLIX','TNT','MLB NETWORK'];
 const OPP_RSN = ['NESN','SNY','MASN','BALLY','FANDUEL','ROOT','MARQUEE','SPACE CITY','MARINERS','SPORTSNET','SPECTRUM SPORTSNET','NBCS','NBC SPORTS','MSG','CHSN','CHICAGO SPORTS','RANGERS SPORTS','.TV'];
 
 const isTvEntry = (b) => {
@@ -55,7 +55,7 @@ const nameLooksNational = (u) => {
 const isRecognized = (name) => {
   const u = (name || '').toUpperCase();
   if (!u.trim()) return true;
-  if (u.includes('YES')) return true;
+  if (u.includes('YES') || u.includes('PRIME')) return true;
   if (nameLooksNational(u)) return true;
   if (OPP_RSN.some((k) => u.includes(k))) return true;
   return false;
@@ -88,8 +88,11 @@ async function checkBroadcasters() {
   const unknown = new Map(); // NAME -> sample context
   for (const d of data.dates || []) {
     for (const g of d.games || []) {
+      const oppSide = g.teams?.home?.team?.id === YANKEES_ID ? 'away' : 'home';
       for (const b of (g.broadcasts || []).filter(isTvEntry)) {
         const name = (b.name || '').trim();
+        // The page already drops the opponent's own feeds and trusts MLB's national flag.
+        if (b.isNational === true || (b.homeAway || '').toLowerCase() === oppSide) continue;
         if (isRecognized(name) || unknown.has(name.toUpperCase())) continue;
         unknown.set(name.toUpperCase(), {
           name,
@@ -165,6 +168,14 @@ async function checkIndex() {
       );
     }
   });
+  // FAQ schema must say the same thing as the FAQ people read
+  const text = (t) => t.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&mdash;/g, '—').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\s+/g, ' ').trim();
+  const visible = [...src.matchAll(/class="faq-q"[^>]*>([^<]+)<\/button>\s*<div class="faq-a">([\s\S]*?)<\/div>/g)].map((m) => `${text(m[1])}|${text(m[2])}`);
+  try {
+    const faq = JSON.parse(src.match(/id="faq-schema">([\s\S]*?)<\/script>/)[1]).mainEntity.map((q) => `${q.name}|${q.acceptedAnswer.text}`);
+    if (visible.join('\n') !== faq.join('\n')) note('FAQ schema does not match the visible FAQ', 'The FAQPage JSON-LD in index.html says something different from the FAQ on the page. Update both together.');
+  } catch { /* a missing or broken block is reported above */ }
+
   if (!blocks.length) note('No JSON-LD found in index.html', 'All structured data appears to have been removed.');
 }
 
