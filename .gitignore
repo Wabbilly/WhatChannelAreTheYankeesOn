@@ -11,9 +11,8 @@ color-samples.html
 .DS_Store
 Thumbs.db
 
-# Local deploy scripts, logs and the V1 copy (V1 lives on the v1-archive branch)
+# Local deploy scripts and logs
 *.bat
 *.ps1
 *.log
 LAUNCH_PLAN.md
-old/
